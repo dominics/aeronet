@@ -147,7 +147,7 @@ async fn handle_session(
             reason = "this `Result` is what `tokio_tungstenite` asks for"
         )]
         |req: &Request, resp: Response| match &handshake_handler {
-            Some(h) => h.handle(req, resp),
+            Some(h) => h.handle(peer_addr, req, resp),
             None => Ok(resp),
         },
         Some(socket_config),

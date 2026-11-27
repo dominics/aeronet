@@ -19,9 +19,17 @@ use {
 /// [netcode connect token](https://github.com/mas-bandwidth/netcode/blob/main/STANDARD.md#connect-token)
 /// before accepting it.
 #[derive(Clone)]
-pub struct HandshakeHandler(
-    Arc<dyn Fn(&Request, Response) -> Result<Response, ErrorResponse> + Send + Sync>,
-);
+pub struct HandshakeHandler(Handler);
+
+#[derive(Clone)]
+enum Handler {
+    Request(Arc<dyn Fn(&Request, Response) -> Result<Response, ErrorResponse> + Send + Sync>),
+    WithPeerAddr(
+        Arc<
+            dyn Fn(SocketAddr, &Request, Response) -> Result<Response, ErrorResponse> + Send + Sync,
+        >,
+    ),
+}
 
 impl HandshakeHandler {
     /// Create a handshake validator to accept/reject incoming ws connections
@@ -85,14 +93,29 @@ impl HandshakeHandler {
     pub fn new(
         pred: impl Fn(&Request, Response) -> Result<Response, ErrorResponse> + Send + Sync + 'static,
     ) -> Self {
-        Self(Arc::new(pred))
+        Self(Handler::Request(Arc::new(pred)))
+    }
+
+    /// Like [`Self::new`], but the handler also receives the address of the
+    /// peer which sent the request.
+    ///
+    /// This is the same address that the session's `PeerAddr` will hold if
+    /// the handshake is accepted, so it can be used to associate something
+    /// read from the request (e.g. a header) with the resulting session.
+    pub fn with_peer_addr(
+        pred: impl Fn(SocketAddr, &Request, Response) -> Result<Response, ErrorResponse>
+        + Send
+        + Sync
+        + 'static,
+    ) -> Self {
+        Self(Handler::WithPeerAddr(Arc::new(pred)))
     }
 
     /// Like `Self::new` but uses an existing `Arc`.
     pub fn from_arc(
         pred: Arc<dyn Fn(&Request, Response) -> Result<Response, ErrorResponse> + Send + Sync>,
     ) -> Self {
-        Self(pred)
+        Self(Handler::Request(pred))
     }
 
     /// Handle a request, returning a response.
@@ -101,8 +124,16 @@ impl HandshakeHandler {
         reason = "`tokio_tungstenite` requires that we return the error unboxed,
         so we cannot box it here"
     )]
-    pub(crate) fn handle(&self, req: &Request, resp: Response) -> Result<Response, ErrorResponse> {
-        self.0(req, resp)
+    pub(crate) fn handle(
+        &self,
+        peer_addr: SocketAddr,
+        req: &Request,
+        resp: Response,
+    ) -> Result<Response, ErrorResponse> {
+        match &self.0 {
+            Handler::Request(f) => f(req, resp),
+            Handler::WithPeerAddr(f) => f(peer_addr, req, resp),
+        }
     }
 }
 
